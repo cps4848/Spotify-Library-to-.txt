@@ -1,145 +1,110 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-Created on Tue Nov 29 14:33:45 2022
+"""Save your Spotify playlists and liked songs to text files."""
 
-@author: cpiv
-"""
-
+import argparse
 import os
-import io
-import json
+import sys
+from pathlib import Path
+
 import spotipy
-import spotipy.util as util
-from slugify import slugify
 from dotenv import load_dotenv
+from slugify import slugify
+from spotipy.oauth2 import SpotifyOAuth
+from tqdm import tqdm
 
-def iterate_playlist(spotify: spotipy.Spotify, output_file: io.TextIOWrapper, playlist):
-  print(f"Indexing {playlist['name']}...")
-  # write the playlist name to the top of the file, followed by colon and newline
-  output_file.write(playlist["name"] + ":\n")
-  playlist_id = playlist["id"]
-  # default tracks limit is 100, here so no magic numbers
-  tracks_limit = 100
-  # pagination acculumator
-  current_offset = 0
-  while True:
-    # get the playlist's tracks, then the 'items' array which contains the tracks
-    tracks = spotify.playlist_tracks(
-      playlist_id,
-      limit=tracks_limit,
-      offset=current_offset,
-      # we only want the tracks, their names, and their artist(s) names
-      fields="items(track(artists(name),name))"
-    )["items"]
+SCOPE = "playlist-read-private user-library-read"
+REDIRECT_URI = "https://google.com/"
+LIKED_SONGS_FILE = "liked-songs.txt"
 
-    # for each track, set track to track["track"] which contains the actual track (idk)
-    for track in tracks:
-      if track is None or track["track"] is None:
-        print(f"Track was none: {json.dumps(track, indent=2)}")
-        continue
-      track = track["track"]
-      artists_str = ", ".join([artist["name"] for artist in track["artists"]])
-      # add all artists names to a list so they can be joined
-      # for artist in track["artists"]:
-      #   artists_str.append(artist["name"])
-      output_file.write(f" - {track['name']} - {artists_str} \n")
 
-    current_offset += len(tracks)
+def all_items(spotify, page):
+    while page:
+        yield from page["items"]
+        page = spotify.next(page) if page["next"] else None
 
-    if len(tracks) < tracks_limit:
-      break
 
-  print(f"Playlist {playlist['name']} has {current_offset} tracks.")
+def format_track(entry):
+    track = (entry or {}).get("track")
+    if not track:
+        return None
+    artists = ", ".join(artist["name"] or "" for artist in track.get("artists", []))
+    return f" - {track['name']} - {artists}\n"
 
-def iterate_playlists(spotify: spotipy.Spotify):
-  # playlist default limit is 50, put here so no magic numbers
-  playlists_limit = 50
-  # pagination accumulator
-  current_offset = 0
-  while True:
-    # get playlists from api and grab the 'items' array which contains the actual playlists
-    playlists = spotify.current_user_playlists(
-      offset=current_offset,
-      limit=playlists_limit
-    )["items"]
 
-    # for each playlist, open a file with the playlists name and iterate it
-    for playlist in playlists:
-      filename = slugify(playlist['name'])
-      if len(filename) == 0:
-        filename = "blank"
-      while os.path.exists(f"playlists/{filename}.txt"):
-        filename += "1"
-      with open(f"playlists/{filename}.txt", "x") as output_file:
-        iterate_playlist(spotify, output_file, playlist)
+def write_tracks(output_file, entries):
+    for entry in entries:
+        line = format_track(entry)
+        if line:
+            output_file.write(line)
 
-    # otherwise accumulate the length for pagination
-    current_offset += len(playlists)
 
-    # if the len of the 'items' array is less than the limit, we must have hit the end, so break
-    if len(playlists) < playlists_limit:
-      break
+def new_playlist_path(directory, name):
+    stem = slugify(name) or "blank"
+    while (directory / f"{stem}.txt").exists():
+        stem += "1"
+    return directory / f"{stem}.txt"
 
-  print(f"Indexed {current_offset} playlists")
 
-# load a value from environment variables and exit if not found
-def assert_env(env: str) -> str:
-  value = os.getenv(env)
-  if value is None:
-    print(f"missing required environment variable: {env}")
-    exit(1)
-  value
+def save_playlists(spotify, directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    playlists = [p for p in all_items(spotify, spotify.current_user_playlists(limit=50)) if p]
+    skipped = []
+    for playlist in tqdm(playlists, desc="Saving playlists"):
+        try:
+            entries = list(all_items(spotify, spotify.playlist_items(
+                playlist["id"],
+                limit=100,
+                fields="next,items(track(artists(name),name))",
+                additional_types=("track",),
+            )))
+        except spotipy.SpotifyException as error:
+            if error.http_status not in (403, 404):
+                raise
+            skipped.append(playlist["name"])
+            continue
+        with open(new_playlist_path(directory, playlist["name"]), "x", encoding="utf-8") as output_file:
+            output_file.write(f"{playlist['name']}:\n")
+            write_tracks(output_file, entries)
+    print(f"Saved {len(playlists) - len(skipped)} playlists to {directory}/")
+    if skipped:
+        print(f"Spotify refused access to {len(skipped)}: {', '.join(skipped)}")
 
-# Example main (This is my spotify username tho feel free to browse my fire lists haha)
+
+def save_liked_songs(spotify, path):
+    page = spotify.current_user_saved_tracks(limit=50)
+    with open(path, "w", encoding="utf-8") as output_file:
+        write_tracks(output_file, tqdm(
+            all_items(spotify, page), total=page["total"], desc="Saving liked songs"))
+    print(f"Saved liked songs to {path}")
+
+
+def require_env(name):
+    value = os.getenv(name)
+    if not value:
+        sys.exit(f"missing required environment variable: {name}")
+    return value
+
+
 def main():
-  # load variables from the .env file
-  load_dotenv()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("what", nargs="?", choices=["all", "playlists", "liked"], default="all")
+    what = parser.parse_args().what
 
-  username = assert_env("SPOTIFY_USERNAME")
-  client_id = assert_env("SPOTIFY_CLIENT_ID")
-  client_secret = assert_env("SPOTIFY_CLIENT_SECRET")
-  playlist_dir = os.getenv("PLAYLIST_DIRECTORY", "playlists")
+    load_dotenv()
+    spotify = spotipy.Spotify(auth_manager=SpotifyOAuth(
+        client_id=require_env("SPOTIFY_CLIENT_ID"),
+        client_secret=require_env("SPOTIFY_CLIENT_SECRET"),
+        redirect_uri=REDIRECT_URI,
+        scope=SCOPE,
+        username=require_env("SPOTIFY_USERNAME"),
+        open_browser=False,
+    ))
 
-  scope = 'playlist-read-private'
-  redirect_uri = 'https://google.com/'
+    if what in ("all", "playlists"):
+        save_playlists(spotify, Path(os.getenv("PLAYLIST_DIRECTORY") or "playlists"))
+    if what in ("all", "liked"):
+        save_liked_songs(spotify, Path(LIKED_SONGS_FILE))
 
-  auth_man = spotipy.oauth2.SpotifyOAuth(
-    client_id=client_id,
-    client_secret=client_secret,
-    redirect_uri=redirect_uri,
-    scope=scope,
-    username=username,
-    # this does not work in a few cases if `True`.
-    # (namely on repl.it)
-    # it is more portable to require the user to
-    # click/copy the generated link, then paste
-    # the code from the URL redirected to
-    open_browser=False,
-  )
-
-  # Erase cache and start OAuth flow
-  try:
-      token = util.prompt_for_user_token(
-        oauth_manager=auth_man,
-        show_dialog=False,
-      )
-  except:
-      os.remove(f".cache-{username}")
-      token = util.prompt_for_user_token(
-        oauth_manager=auth_man,
-        show_dialog=False,
-      )
-
-  # Create spotify API client
-  spotify = spotipy.Spotify(auth=token)
-
-  try:
-    os.mkdir(playlist_dir)
-  except:
-    pass
-  # start iteration over all playlists in account
-  iterate_playlists(spotify)
 
 if __name__ == "__main__":
-  main()
+    main()

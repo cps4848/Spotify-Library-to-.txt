@@ -6,3 +6,11 @@
 
 # ignore default playlists directory
 /playlists
+/liked-songs.txt
+
+# ignore cached Spotify login tokens
+.cache*
+
+.venv/
+__pycache__/
+.DS_Store

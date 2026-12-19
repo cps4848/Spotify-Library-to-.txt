@@ -17,8 +17,8 @@
       {
         devShells.default = pkgs.mkShell rec {
           buildInputs = [
-            python38
-            python38Packages.pip
+            python310
+            python310Packages.pip
             poetry
           ];
         };
