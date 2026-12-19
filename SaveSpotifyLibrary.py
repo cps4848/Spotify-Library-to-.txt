@@ -9,11 +9,11 @@ from pathlib import Path
 import spotipy
 from dotenv import load_dotenv
 from slugify import slugify
-from spotipy.oauth2 import SpotifyOAuth
+from spotipy.oauth2 import SpotifyOAuth, SpotifyOauthError
 from tqdm import tqdm
 
 SCOPE = "playlist-read-private user-library-read"
-REDIRECT_URI = "https://google.com/"
+REDIRECT_URI = "http://127.0.0.1:8888/callback"
 LIKED_SONGS_FILE = "liked-songs.txt"
 
 
@@ -97,13 +97,15 @@ def main():
         redirect_uri=REDIRECT_URI,
         scope=SCOPE,
         username=require_env("SPOTIFY_USERNAME"),
-        open_browser=False,
     ))
 
-    if what in ("all", "playlists"):
-        save_playlists(spotify, Path(os.getenv("PLAYLIST_DIRECTORY") or "playlists"))
-    if what in ("all", "liked"):
-        save_liked_songs(spotify, Path(LIKED_SONGS_FILE))
+    try:
+        if what in ("all", "playlists"):
+            save_playlists(spotify, Path(os.getenv("PLAYLIST_DIRECTORY") or "playlists"))
+        if what in ("all", "liked"):
+            save_liked_songs(spotify, Path(LIKED_SONGS_FILE))
+    except SpotifyOauthError as error:
+        sys.exit(f"Spotify login failed: {error}")
 
 
 if __name__ == "__main__":

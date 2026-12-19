@@ -38,7 +38,7 @@ poetry run ./SaveSpotifyLibrary.py playlists  # playlists only
 poetry run ./SaveSpotifyLibrary.py liked      # liked songs only
 ```
 
-The first run prints a Spotify link. Open it, approve access, then paste the URL you land on (it starts with `https://google.com/`) back into the terminal. `https://google.com/` must be listed as a redirect URI in your Spotify app settings.
+The first run opens Spotify in your browser. Approve access and the script carries on by itself. Before that, add `http://127.0.0.1:8888/callback` as a redirect URI in your app's settings on the [Spotify developer dashboard](https://developer.spotify.com/dashboard).
 
 Playlists go to `playlists/`, one file each, and liked songs to `liked-songs.txt`. Running it again adds new playlist files instead of replacing old ones. Playlists Spotify won't let the app read are skipped and listed at the end.
 
